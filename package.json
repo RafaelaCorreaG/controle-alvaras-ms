@@ -1,0 +1,19 @@
+{
+  "name": "controle-alvaras-ms-web",
+  "version": "2.0.0",
+  "description": "Controle de Alvaras — Marques Silva Contabilidade (Web)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "express": "^4.18.2",
+    "express-session": "^1.17.3",
+    "pg": "^8.11.3"
+  }
+}

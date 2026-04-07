@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Acesso — Controle de Alvarás MS</title>
+<style>
+:root{--bg:#0f1117;--card:#1a1d27;--border:#2a2f4a;--blue:#4f8ef7;--green:#2ecc71;--red:#e74c3c;--accent:#e94560;--text:#e0e0e0;--text2:#888}
+*{margin:0;padding:0;box-sizing:border-box}
+body{min-height:100vh;background:var(--bg);color:var(--text);font-family:'Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center;padding:20px}
+.box{width:100%;max-width:400px}
+.logo{text-align:center;margin-bottom:32px}
+.logo h1{font-size:22px;color:var(--accent);font-weight:700;letter-spacing:.5px}
+.logo p{color:var(--text2);font-size:13px;margin-top:6px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:32px 28px}
+.tabs{display:flex;gap:0;margin-bottom:24px;background:var(--bg);border-radius:8px;padding:3px}
+.tab{flex:1;padding:8px;text-align:center;font-size:13px;font-weight:600;cursor:pointer;border-radius:6px;border:none;background:none;color:var(--text2);transition:.15s}
+.tab.active{background:var(--accent);color:#fff}
+.fg{margin-bottom:14px}
+.fg label{display:block;font-size:11px;color:var(--text2);font-weight:600;text-transform:uppercase;margin-bottom:5px;letter-spacing:.4px}
+.fg input{
+  width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;
+  color:var(--text);padding:10px 12px;font-size:14px;outline:none;transition:.15s
+}
+.fg input:focus{border-color:var(--blue)}
+.fg input::placeholder{color:var(--text2)}
+.btn{
+  width:100%;padding:11px;border-radius:8px;border:none;cursor:pointer;
+  font-size:14px;font-weight:700;background:var(--accent);color:#fff;
+  transition:.15s;margin-top:6px
+}
+.btn:hover{opacity:.9}
+.btn:active{transform:scale(.98)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.msg{padding:10px 14px;border-radius:8px;font-size:13px;margin-bottom:14px;display:none;line-height:1.4}
+.msg.err{background:rgba(231,76,60,.15);border:1px solid rgba(231,76,60,.4);color:var(--red)}
+.msg.ok {background:rgba(46,204,113,.15);border:1px solid rgba(46,204,113,.4);color:var(--green)}
+.sep{text-align:center;margin:10px 0 4px;font-size:12px;color:var(--text2)}
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="logo">
+    <h1>📋 ALVARÁS</h1>
+    <p>Marques Silva Contabilidade</p>
+  </div>
+
+  <div class="card">
+    <!-- Abas -->
+    <div class="tabs">
+      <button class="tab active" onclick="aba('login')">Entrar</button>
+      <button class="tab" onclick="aba('cadastro')">Cadastrar</button>
+    </div>
+
+    <div id="msg" class="msg"></div>
+
+    <!-- LOGIN -->
+    <form id="form-login" onsubmit="doLogin(event)">
+      <div class="fg">
+        <label>E-mail</label>
+        <input type="email" id="l-email" placeholder="seu@email.com" required autocomplete="email">
+      </div>
+      <div class="fg">
+        <label>Senha</label>
+        <input type="password" id="l-senha" placeholder="••••••" required autocomplete="current-password">
+      </div>
+      <button class="btn" type="submit" id="btn-login">Entrar no Sistema</button>
+    </form>
+
+    <!-- CADASTRO -->
+    <form id="form-cadastro" onsubmit="doCadastro(event)" style="display:none">
+      <div class="fg">
+        <label>Nome completo</label>
+        <input type="text" id="c-nome" placeholder="Seu nome" required autocomplete="name">
+      </div>
+      <div class="fg">
+        <label>E-mail</label>
+        <input type="email" id="c-email" placeholder="seu@email.com" required autocomplete="email">
+      </div>
+      <div class="fg">
+        <label>Senha (mínimo 6 caracteres)</label>
+        <input type="password" id="c-senha" placeholder="••••••" required minlength="6" autocomplete="new-password">
+      </div>
+      <div class="fg">
+        <label>Confirmar senha</label>
+        <input type="password" id="c-senha2" placeholder="••••••" required autocomplete="new-password">
+      </div>
+      <button class="btn" type="submit" id="btn-cad">Criar minha conta</button>
+    </form>
+  </div>
+</div>
+
+<script>
+function aba(nome) {
+  document.getElementById('form-login').style.display   = nome==='login'   ? '' : 'none';
+  document.getElementById('form-cadastro').style.display= nome==='cadastro'? '' : 'none';
+  document.querySelectorAll('.tab').forEach((t,i)=>{
+    t.classList.toggle('active', (nome==='login'&&i===0)||(nome==='cadastro'&&i===1));
+  });
+  esconderMsg();
+}
+
+function mostrarMsg(txt, tipo) {
+  const el = document.getElementById('msg');
+  el.textContent = txt;
+  el.className = 'msg ' + tipo;
+  el.style.display = 'block';
+}
+function esconderMsg() {
+  document.getElementById('msg').style.display = 'none';
+}
+
+async function doLogin(ev) {
+  ev.preventDefault();
+  esconderMsg();
+  const btn = document.getElementById('btn-login');
+  btn.disabled = true; btn.textContent = 'Entrando...';
+
+  try {
+    const r = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: document.getElementById('l-email').value,
+        senha: document.getElementById('l-senha').value,
+      }),
+    });
+    const d = await r.json();
+    if (r.ok) {
+      mostrarMsg('Bem-vinda, ' + d.nome + '! Carregando...', 'ok');
+      setTimeout(() => location.href = '/', 800);
+    } else {
+      mostrarMsg(d.error || 'Erro ao entrar.', 'err');
+      btn.disabled = false; btn.textContent = 'Entrar no Sistema';
+    }
+  } catch (_) {
+    mostrarMsg('Erro de conexão. Tente novamente.', 'err');
+    btn.disabled = false; btn.textContent = 'Entrar no Sistema';
+  }
+}
+
+async function doCadastro(ev) {
+  ev.preventDefault();
+  esconderMsg();
+
+  const senha  = document.getElementById('c-senha').value;
+  const senha2 = document.getElementById('c-senha2').value;
+  if (senha !== senha2) return mostrarMsg('As senhas não conferem.', 'err');
+
+  const btn = document.getElementById('btn-cad');
+  btn.disabled = true; btn.textContent = 'Cadastrando...';
+
+  try {
+    const r = await fetch('/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        nome:  document.getElementById('c-nome').value,
+        email: document.getElementById('c-email').value,
+        senha,
+      }),
+    });
+    const d = await r.json();
+    if (r.ok) {
+      mostrarMsg('Conta criada! Bem-vinda, ' + d.nome + '! Carregando...', 'ok');
+      setTimeout(() => location.href = '/', 900);
+    } else {
+      mostrarMsg(d.error || 'Erro ao cadastrar.', 'err');
+      btn.disabled = false; btn.textContent = 'Criar minha conta';
+    }
+  } catch (_) {
+    mostrarMsg('Erro de conexão. Tente novamente.', 'err');
+    btn.disabled = false; btn.textContent = 'Criar minha conta';
+  }
+}
+</script>
+</body>
+</html>
