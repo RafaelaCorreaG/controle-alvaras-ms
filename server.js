@@ -3,42 +3,120 @@
 const express  = require('express');
 const session  = require('express-session');
 const bcrypt   = require('bcryptjs');
-const { Pool } = require('pg');
 const path     = require('path');
 
-const app  = express();
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
-});
+const app = express();
+const usePG = !!process.env.DATABASE_URL;
 
-// ── Inicializar banco de dados ──────────────────────────────
+// ── Abstração de banco: SQLite local ou PostgreSQL em produção ──
+let db;
+
 async function initDB() {
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS usuarios (
-      id        SERIAL PRIMARY KEY,
-      nome      TEXT NOT NULL,
-      email     TEXT UNIQUE NOT NULL,
-      senha_hash TEXT NOT NULL,
-      criado_em TIMESTAMP DEFAULT NOW()
-    )
-  `);
-  await pool.query(`
-    CREATE TABLE IF NOT EXISTS dados (
-      chave       TEXT PRIMARY KEY,
-      valor       TEXT NOT NULL DEFAULT '[]',
-      atualizado_em TIMESTAMP DEFAULT NOW(),
-      atualizado_por TEXT
-    )
-  `);
-  await pool.query(`
-    INSERT INTO dados (chave, valor) VALUES
-      ('ms_cli',  '[]'),
-      ('ms_alv',  '[]'),
-      ('ms_hist', '[]')
-    ON CONFLICT (chave) DO NOTHING
-  `);
-  console.log('Banco de dados pronto.');
+  if (usePG) {
+    // ── PostgreSQL (Render / produção) ──────────────────────
+    const { Pool } = require('pg');
+    db = new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: { rejectUnauthorized: false },
+    });
+    db.query_ = (sql, params) => db.query(sql, params).then(r => r.rows);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS usuarios (
+        id         SERIAL PRIMARY KEY,
+        nome       TEXT NOT NULL,
+        email      TEXT UNIQUE NOT NULL,
+        senha_hash TEXT NOT NULL,
+        criado_em  TIMESTAMP DEFAULT NOW()
+      )
+    `);
+    await db.query(`
+      CREATE TABLE IF NOT EXISTS dados (
+        chave         TEXT PRIMARY KEY,
+        valor         TEXT NOT NULL DEFAULT '[]',
+        atualizado_em TIMESTAMP DEFAULT NOW(),
+        atualizado_por TEXT
+      )
+    `);
+    await db.query(`
+      INSERT INTO dados (chave, valor) VALUES
+        ('ms_cli','[]'),('ms_alv','[]'),('ms_hist','[]')
+      ON CONFLICT (chave) DO NOTHING
+    `);
+  } else {
+    // ── SQLite (local / preview) ────────────────────────────
+    const SQLite = require('better-sqlite3');
+    const dbPath = path.join(__dirname, 'alvaras.db');
+    const sqlite = new SQLite(dbPath);
+    sqlite.pragma('journal_mode = WAL');
+
+    sqlite.exec(`
+      CREATE TABLE IF NOT EXISTS usuarios (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        nome       TEXT NOT NULL,
+        email      TEXT UNIQUE NOT NULL,
+        senha_hash TEXT NOT NULL,
+        criado_em  DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE IF NOT EXISTS dados (
+        chave         TEXT PRIMARY KEY,
+        valor         TEXT NOT NULL DEFAULT '[]',
+        atualizado_em DATETIME DEFAULT CURRENT_TIMESTAMP,
+        atualizado_por TEXT
+      );
+      INSERT OR IGNORE INTO dados (chave,valor) VALUES
+        ('ms_cli','[]'),('ms_alv','[]'),('ms_hist','[]');
+    `);
+
+    // Adapta interface para ser async como pg
+    db = {
+      query_: (sql, params = []) => Promise.resolve(sqlite.prepare(sql).all(...params)),
+      run:    (sql, params = []) => Promise.resolve(sqlite.prepare(sql).run(...params)),
+      transaction: fn => fn(),
+    };
+    db.transaction_ = async (fns) => {
+      const txn = sqlite.transaction(() => fns.forEach(f => f()));
+      txn();
+    };
+  }
+  console.log(`Banco de dados pronto (${usePG ? 'PostgreSQL' : 'SQLite'}).`);
+}
+
+// ── Helpers de query unificados ─────────────────────────────
+async function dbQuery(sql, params = []) {
+  if (usePG) {
+    const r = await db.query(sql, params);
+    return r.rows;
+  }
+  return db.query_(sql, params);
+}
+
+async function dbRun(sql, params = []) {
+  if (usePG) {
+    await db.query(sql, params);
+  } else {
+    await db.run(sql, params);
+  }
+}
+
+// Upsert compatível com ambos os bancos
+async function upsertDado(chave, valor, nome) {
+  if (usePG) {
+    await db.query(
+      `INSERT INTO dados (chave,valor,atualizado_em,atualizado_por)
+       VALUES ($1,$2,NOW(),$3)
+       ON CONFLICT (chave) DO UPDATE
+       SET valor=$2, atualizado_em=NOW(), atualizado_por=$3`,
+      [chave, JSON.stringify(valor), nome]
+    );
+  } else {
+    await db.run(
+      `INSERT INTO dados (chave,valor,atualizado_em,atualizado_por)
+       VALUES (?,?,CURRENT_TIMESTAMP,?)
+       ON CONFLICT (chave) DO UPDATE
+       SET valor=excluded.valor, atualizado_em=CURRENT_TIMESTAMP, atualizado_por=excluded.atualizado_por`,
+      [chave, JSON.stringify(valor), nome]
+    );
+  }
 }
 
 // ── Middleware ──────────────────────────────────────────────
@@ -87,15 +165,15 @@ app.post('/api/auth/register', async (req, res) => {
 
   try {
     const hash = await bcrypt.hash(senha, 10);
-    const r = await pool.query(
-      'INSERT INTO usuarios (nome, email, senha_hash) VALUES ($1, $2, $3) RETURNING id',
-      [nome.trim(), email.toLowerCase().trim(), hash]
-    );
-    req.session.userId   = r.rows[0].id;
+    const sql = usePG
+      ? 'INSERT INTO usuarios (nome, email, senha_hash) VALUES ($1, $2, $3) RETURNING id'
+      : 'INSERT INTO usuarios (nome, email, senha_hash) VALUES (?, ?, ?) RETURNING id';
+    const rows = await dbQuery(sql, [nome.trim(), email.toLowerCase().trim(), hash]);
+    req.session.userId   = rows[0].id;
     req.session.userName = nome.trim();
     return res.json({ ok: true, nome: nome.trim() });
   } catch (e) {
-    if (e.code === '23505') return res.status(400).json({ error: 'Este e-mail já está cadastrado.' });
+    if (e.code === '23505' || (e.message||'').includes('UNIQUE')) return res.status(400).json({ error: 'Este e-mail já está cadastrado.' });
     console.error('register:', e.message);
     return res.status(500).json({ error: 'Erro interno do servidor.' });
   }
@@ -107,11 +185,11 @@ app.post('/api/auth/login', async (req, res) => {
     return res.status(400).json({ error: 'Preencha e-mail e senha.' });
 
   try {
-    const r = await pool.query('SELECT * FROM usuarios WHERE email = $1', [email.toLowerCase().trim()]);
-    if (!r.rows.length)
-      return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
+    const sql = usePG ? 'SELECT * FROM usuarios WHERE email = $1' : 'SELECT * FROM usuarios WHERE email = ?';
+    const rows = await dbQuery(sql, [email.toLowerCase().trim()]);
+    if (!rows.length) return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
 
-    const user = r.rows[0];
+    const user = rows[0];
     const ok   = await bcrypt.compare(senha, user.senha_hash);
     if (!ok) return res.status(401).json({ error: 'E-mail ou senha incorretos.' });
 
@@ -139,11 +217,9 @@ app.get('/api/auth/me', (req, res) => {
 
 app.get('/api/dados', auth, async (req, res) => {
   try {
-    const r = await pool.query(
-      "SELECT chave, valor FROM dados WHERE chave IN ('ms_cli','ms_alv','ms_hist')"
-    );
+    const rows = await dbQuery("SELECT chave, valor FROM dados WHERE chave IN ('ms_cli','ms_alv','ms_hist')");
     const dados = { ms_cli: [], ms_alv: [], ms_hist: [], lastModified };
-    for (const row of r.rows) dados[row.chave] = JSON.parse(row.valor);
+    for (const row of rows) dados[row.chave] = JSON.parse(row.valor);
     return res.json(dados);
   } catch (e) {
     console.error('get dados:', e.message);
@@ -155,28 +231,15 @@ app.post('/api/dados', auth, async (req, res) => {
   const { ms_cli, ms_alv, ms_hist } = req.body || {};
   const nome = req.session.userName;
 
-  const client = await pool.connect();
   try {
-    await client.query('BEGIN');
-    const upsert = (chave, valor) => client.query(
-      `INSERT INTO dados (chave, valor, atualizado_em, atualizado_por)
-       VALUES ($1, $2, NOW(), $3)
-       ON CONFLICT (chave) DO UPDATE
-       SET valor = $2, atualizado_em = NOW(), atualizado_por = $3`,
-      [chave, JSON.stringify(valor), nome]
-    );
-    if (ms_cli  !== undefined) await upsert('ms_cli',  ms_cli);
-    if (ms_alv  !== undefined) await upsert('ms_alv',  ms_alv);
-    if (ms_hist !== undefined) await upsert('ms_hist', ms_hist);
-    await client.query('COMMIT');
+    if (ms_cli  !== undefined) await upsertDado('ms_cli',  ms_cli,  nome);
+    if (ms_alv  !== undefined) await upsertDado('ms_alv',  ms_alv,  nome);
+    if (ms_hist !== undefined) await upsertDado('ms_hist', ms_hist, nome);
     broadcast(req.session.id);
     return res.json({ ok: true });
   } catch (e) {
-    await client.query('ROLLBACK');
     console.error('post dados:', e.message);
     return res.status(500).json({ error: 'Erro ao salvar dados.' });
-  } finally {
-    client.release();
   }
 });
 
